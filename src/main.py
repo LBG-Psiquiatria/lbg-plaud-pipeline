@@ -1,6 +1,7 @@
 import logging
 import shutil
 import tempfile
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="LBG Plaud Clinical Pipeline",
-    version="2.2.0",
+    version="2.3.0",
     description="Painel privado e worker autonomo multimodal (Vertex AI global + Cloud Run us-east4).",
 )
 
@@ -60,6 +61,7 @@ def _process_single_session(
     settings: Settings,
     infra: GcpInfrastructureClient,
     engine: VertexClinicalEngine,
+    recorded_at: datetime | None = None,
 ) -> PipelineItemOutcome:
     try:
         triage = engine.classify_session(
@@ -76,6 +78,7 @@ def _process_single_session(
                 status="skipped_disposable",
                 session_type=triage.session_type,
                 ttl_days=settings.retention_days,
+                recorded_at=recorded_at,
             )
             return PipelineItemOutcome(
                 recording_id=recording_id,
@@ -112,6 +115,7 @@ def _process_single_session(
             model_used=synthesis.model_used,
             thought_signature_preserved=synthesis.thought_signature_preserved,
             ttl_days=settings.retention_days,
+            recorded_at=recorded_at,
         )
 
         return PipelineItemOutcome(
@@ -130,6 +134,7 @@ def _process_single_session(
             status="failed",
             error_detail=str(exc)[:500],
             ttl_days=settings.retention_days,
+            recorded_at=recorded_at,
         )
         return PipelineItemOutcome(
             recording_id=recording_id,
@@ -156,6 +161,7 @@ def health_check() -> dict[str, Any]:
     settings, _, _, _, _ = _get_runtime_components()
     return {
         "status": "ok",
+        "version": app.version,
         "region": settings.gcp_region,
         "vertex_location": settings.vertex_location,
         "model_triage": settings.model_triage,
@@ -358,15 +364,24 @@ def run_nightly_sync(payload: NightlySyncRequest, request: Request) -> NightlySy
                 )
                 continue
 
+            if not plaud.is_recording_ready(rec.recording_id):
+                outcomes.append(
+                    PipelineItemOutcome(
+                        recording_id=rec.recording_id,
+                        status="skipped_still_processing",
+                    )
+                )
+                continue
+
             rec_dir = work_dir / rec.recording_id
-            audio_path, transcript_text = plaud.download_recording_assets(rec.recording_id, rec_dir)
+            audio_path, audio_mime_type, transcript_text = plaud.download_recording_assets(rec.recording_id, rec_dir)
 
             gcs_uri: str | None = None
             if audio_path is not None:
                 gcs_uri = infra.upload_file_to_gcs(
                     local_path=audio_path,
                     destination_blob=f"raw/{rec.recording_id}/{audio_path.name}",
-                    content_type="audio/mpeg",
+                    content_type=audio_mime_type,
                 )
 
             outcome = _process_single_session(
@@ -374,11 +389,12 @@ def run_nightly_sync(payload: NightlySyncRequest, request: Request) -> NightlySy
                 recording_title=rec.title,
                 transcript_text=transcript_text,
                 gcs_audio_uri=gcs_uri,
-                audio_mime_type="audio/mpeg",
+                audio_mime_type=audio_mime_type,
                 cleanup_source_audio=payload.delete_ephemeral_audio_immediately,
                 settings=settings,
                 infra=infra,
                 engine=engine,
+                recorded_at=rec.created_at,
             )
             outcomes.append(outcome)
             shutil.rmtree(rec_dir, ignore_errors=True)

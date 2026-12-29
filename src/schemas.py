@@ -76,7 +76,13 @@ class NightlySyncRequest(BaseModel):
 
 class PipelineItemOutcome(BaseModel):
     recording_id: str
-    status: Literal["processed", "skipped_already_processed", "skipped_disposable", "failed"]
+    status: Literal[
+        "processed",
+        "skipped_already_processed",
+        "skipped_disposable",
+        "skipped_still_processing",
+        "failed",
+    ]
     deliverable_gcs_uri: Optional[str] = Field(default=None)
     pdf_gcs_uri: Optional[str] = Field(default=None)
     session_type: Optional[str] = Field(default=None)
