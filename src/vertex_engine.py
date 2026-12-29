@@ -1,35 +1,58 @@
 import logging
 import re
-import time
-from typing import Optional
+from typing import Optional, Type, TypeVar
 
-import httpx
 from google import genai
-from google.genai import errors as genai_errors
 from google.genai import types
+from pydantic import BaseModel, Field
 
 from src.config import Settings
-from src.schemas import ClinicalSynthesisResult, TriageClassification
+from src.prompt_registry import TRIAGE_SYSTEM_INSTRUCTION, get_session_spec
+from src.schemas import (
+    ClinicalSynthesisResult,
+    ConfidenceLevel,
+    ProsodyAuditItem,
+    SessionType,
+    TriageClassification,
+)
 
 logger = logging.getLogger(__name__)
+TModel = TypeVar("TModel", bound=BaseModel)
 
-RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+
+class _TriageLlmPayload(BaseModel):
+    session_type: SessionType
+    routing_confidence: ConfidenceLevel = Field(default="alta")
+    routing_rationale: str = Field(default="")
+    estimated_participants: int = Field(default=2, ge=1, le=50)
+    urgency_flags: list[str] = Field(default_factory=list)
+    clinical_context_summary: str = Field(default="")
+
+
+class _StructuredSynthesisPayload(BaseModel):
+    anamnese_medicina_direta_plain_text: str = Field(...)
+    psychopharmacology_and_plan_plain_text: str = Field(...)
+    prosody_audit: list[ProsodyAuditItem] = Field(default_factory=list)
+    safety_red_flags: list[str] = Field(default_factory=list)
 
 
 def sanitize_medicina_direta_plain_text(raw_text: str) -> str:
-    """Remove artefatos Markdown para colagem limpa (Ctrl+Shift+V) no Medicina Direta."""
-    cleaned = raw_text.replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = re.sub(r"^\s{0,3}#{1,6}\s+", "", cleaned, flags=re.MULTILINE)
-    cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", cleaned)
-    cleaned = re.sub(r"__(.*?)__", r"\1", cleaned)
-    cleaned = re.sub(r"`([^`]*)`", r"\1", cleaned)
-    cleaned = re.sub(r"^\s*[\*\-]\s+", "- ", cleaned, flags=re.MULTILINE)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned.strip()
+    """Remove qualquer resquicio de Markdown para colagem limpa (Ctrl+Shift+V)."""
+    text = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"```[a-zA-Z0-9_-]*\n?", "", text)
+    text = text.replace("```", "")
+    text = re.sub(r"(?m)^#{1,6}\s+", "", text)
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    text = re.sub(r"__(.+?)__", r"\1", text)
+    text = re.sub(r"(?<!\*)\*([^\*\n]+)\*(?!\*)", r"\1", text)
+    text = text.replace("`", "")
+    text = re.sub(r"(?m)^\s*[*•]\s+", "- ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 class VertexClinicalEngine:
-    """Motor multimodal na Vertex AI global utilizando estritamente google-genai."""
+    """Motor multimodal na Vertex AI global (google-genai) com roteador semantico e prompts especializados."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -39,36 +62,35 @@ class VertexClinicalEngine:
             location=settings.vertex_location,
         )
 
-    def _call_with_retry(
-        self,
-        model: str,
-        contents: list[types.Content],
-        config: types.GenerateContentConfig,
-    ) -> types.GenerateContentResponse:
-        max_attempts = 4
-        base_delay = 2.0
-        for attempt in range(1, max_attempts + 1):
-            try:
-                return self._client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=config,
-                )
-            except genai_errors.APIError as exc:
-                status_code = getattr(exc, "code", None)
-                if status_code not in RETRYABLE_HTTP_CODES or attempt == max_attempts:
-                    raise RuntimeError(f"Erro Vertex AI ({model}, HTTP {status_code}): {exc}") from exc
-                wait_seconds = base_delay * (2 ** (attempt - 1))
-                logger.warning("Vertex AI transitorio (HTTP %s). Nova tentativa em %.1fs...", status_code, wait_seconds)
-                time.sleep(wait_seconds)
-            except (httpx.HTTPError, TimeoutError) as exc:
-                if attempt == max_attempts:
-                    raise RuntimeError(f"Falha de rede na inferencia Vertex AI ({model}): {exc}") from exc
-                wait_seconds = base_delay * (2 ** (attempt - 1))
-                logger.warning("Erro de rede Vertex AI (%s). Nova tentativa em %.1fs...", exc, wait_seconds)
-                time.sleep(wait_seconds)
+    @staticmethod
+    def _parse_structured_response(response: types.GenerateContentResponse, model_cls: Type[TModel]) -> TModel:
+        parsed = getattr(response, "parsed", None)
+        if isinstance(parsed, model_cls):
+            return parsed
+        if isinstance(parsed, dict):
+            return model_cls.model_validate(parsed)
+        raw_text = (response.text or "").strip()
+        if not raw_text:
+            raise RuntimeError("Vertex AI retornou resposta vazia ao gerar JSON estruturado.")
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE).strip()
+        return model_cls.model_validate_json(cleaned)
 
-        raise RuntimeError("Falha inesperada no loop de retry da Vertex AI.")
+    @staticmethod
+    def _has_thought_signature(content: Optional[types.Content]) -> bool:
+        if content is None or not content.parts:
+            return False
+        for part in content.parts:
+            sig = getattr(part, "thought_signature", None)
+            if sig:
+                return True
+        return False
+
+    def _resolve_model_and_thinking(self, model_tier: str) -> tuple[str, str]:
+        if model_tier == "external":
+            return self._settings.model_external_meeting, self._settings.external_meeting_thinking_level
+        if model_tier == "quick_note":
+            return self._settings.model_quick_note, self._settings.quick_note_thinking_level
+        return self._settings.model_clinical, self._settings.clinical_thinking_level
 
     def classify_session(
         self,
@@ -76,42 +98,56 @@ class VertexClinicalEngine:
         transcript_text: str,
         gcs_audio_uri: Optional[str] = None,
         audio_mime_type: str = "audio/mpeg",
+        recording_title: str = "",
+        folder_path: str = "",
+        duration_seconds: int = 0,
     ) -> TriageClassification:
-        """Etapa 1: Triagem rapida de contexto com gemini-helium."""
-        triage_prompt = (
-            "Voce e um medico assistente de triagem para um neuropsiquiatra clinico. "
-            "Analise o material fornecido (transcricao e/ou audio) da gravacao "
-            f"ID '{recording_id}' e classifique objetivamente o tipo de sessao "
-            "(consulta_clinica, aula_congresso, nota_rapida ou descartavel), "
-            "o numero estimado de participantes, eventuais sinais de alerta de seguranca "
-            "(ideacao suicida, risco de auto/heteroagressao, sintomas psicoticos agudos, delirium) "
-            "e se a sessao exige raciocinio multimodal profundo no modelo clinico de fronteira."
-        )
-
-        parts: list[types.Part] = [types.Part.from_text(text=triage_prompt)]
-        if transcript_text.strip():
-            parts.append(types.Part.from_text(text=f"TRANSCRICAO DIARIZADA:\n{transcript_text[:25000]}"))
-        elif gcs_audio_uri:
+        parts: list[types.Part] = []
+        if gcs_audio_uri:
             parts.append(types.Part.from_uri(file_uri=gcs_audio_uri, mime_type=audio_mime_type))
-        else:
-            raise ValueError("E necessario fornecer transcricao ou URI de audio no GCS para triagem.")
 
-        contents = [types.Content(role="user", parts=parts)]
+        excerpt = (transcript_text or "").strip()
+        if len(excerpt) > 28000:
+            excerpt = excerpt[:20000] + "\n...[trecho intermediario omitido para triagem]...\n" + excerpt[-6000:]
+
+        prompt = (
+            f"ID da gravacao: {recording_id}\n"
+            f"Titulo no Plaud: {recording_title or '(sem titulo)'}\n"
+            f"Pasta no Plaud: {folder_path or '(raiz / sem pasta)'}\n"
+            f"Duracao aproximada (segundos): {duration_seconds}\n"
+            f"Audio bruto anexado nesta etapa: {'sim' if gcs_audio_uri else 'nao'}\n\n"
+            f"TRANSCRICAO E HIGHLIGHTS DISPONIVEIS:\n{excerpt or '(transcricao indisponivel)'}"
+        )
+        parts.append(types.Part.from_text(text=prompt))
+
         config = types.GenerateContentConfig(
+            system_instruction=TRIAGE_SYSTEM_INSTRUCTION,
             thinking_config=types.ThinkingConfig(thinking_level=self._settings.triage_thinking_level),
             max_output_tokens=4096,
             response_mime_type="application/json",
-            response_schema=TriageClassification,
+            response_schema=_TriageLlmPayload,
         )
 
-        response = self._call_with_retry(
+        response = self._client.models.generate_content(
             model=self._settings.model_triage,
-            contents=contents,
+            contents=[types.Content(role="user", parts=parts)],
             config=config,
         )
-        if not response.text:
-            raise RuntimeError(f"Resposta vazia do modelo de triagem ({self._settings.model_triage}).")
-        return TriageClassification.model_validate_json(response.text)
+
+        llm_result = self._parse_structured_response(response, _TriageLlmPayload)
+        needs_audio = llm_result.session_type == "consulta_clinica" or len((transcript_text or "").strip()) < 80
+
+        return TriageClassification(
+            session_type=llm_result.session_type,
+            routing_confidence=llm_result.routing_confidence,
+            routing_rationale=llm_result.routing_rationale,
+            routing_source="vertex_semantic",
+            estimated_participants=llm_result.estimated_participants,
+            urgency_flags=llm_result.urgency_flags,
+            clinical_context_summary=llm_result.clinical_context_summary,
+            requires_raw_audio=needs_audio,
+            requires_frontier_clinical=(llm_result.session_type != "descartavel"),
+        )
 
     def synthesize_clinical_session(
         self,
@@ -120,93 +156,99 @@ class VertexClinicalEngine:
         transcript_text: str,
         gcs_audio_uri: Optional[str] = None,
         audio_mime_type: str = "audio/mpeg",
+        recording_title: str = "",
     ) -> ClinicalSynthesisResult:
-        """Etapa 2: Sintese multimodal em 2 turnos no gemini-4-neon recirculando thought signatures."""
-        turn_1_instructions = (
-            "Voce atua em apoio tecnico a um medico especialista em Psiquiatria Biologica, "
-            "Neuropsiquiatria Geriatrica e Psiquiatria do Esporte (LBG Psiquiatria). "
-            f"Gravacao ID: {recording_id}. Tipo triado: {triage.session_type}. "
-            f"Participantes estimados: {triage.estimated_participants}. "
-            "Realize uma analise clinica rigorosa integrando o audio bruto (quando presente) e a transcricao.\n"
-            "Requisitos obrigatorios do Turno 1:\n"
-            "1. Reconstruir anamnese longitudinal, sintomas atuais, exame do estado mental inferivel, "
-            "uso de psicofarmacos (doses, horarios, adesao, efeitos adversos), sono, rotina, comorbidades e plano.\n"
-            "2. Realizar auditoria de prosodia e paralinguagem com timestamps aproximados (MM:SS): "
-            "latencia de resposta, embotamento ou labilidade afetiva, choro, taquilalia/pressao de fala, "
-            "pausas longas, hesitacoes cognitivas ou discordancia entre conteudo verbal e tom afetivo.\n"
-            "3. Nunca inventar dados ausentes; sinalizar explicitamente informacoes nao mencionadas.\n"
-            "4. Identificar quaisquer red flags clinicos ou de seguranca."
+        spec = get_session_spec(triage.session_type)
+        model_name, thinking_level = self._resolve_model_and_thinking(spec.model_tier)
+
+        attach_audio = bool(
+            gcs_audio_uri and (spec.requires_raw_audio or len((transcript_text or "").strip()) < 80)
         )
 
-        turn_1_parts: list[types.Part] = [types.Part.from_text(text=turn_1_instructions)]
-        if gcs_audio_uri:
-            turn_1_parts.append(types.Part.from_uri(file_uri=gcs_audio_uri, mime_type=audio_mime_type))
-        if transcript_text.strip():
-            turn_1_parts.append(types.Part.from_text(text=f"TRANSCRICAO DIARIZADA COMPLETA:\n{transcript_text}"))
+        user_parts: list[types.Part] = []
+        if attach_audio and gcs_audio_uri:
+            user_parts.append(types.Part.from_uri(file_uri=gcs_audio_uri, mime_type=audio_mime_type))
 
-        user_content_turn_1 = types.Content(role="user", parts=turn_1_parts)
-        config_turn_1 = types.GenerateContentConfig(
-            thinking_config=types.ThinkingConfig(thinking_level=self._settings.clinical_thinking_level),
-            max_output_tokens=self._settings.max_output_tokens,
+        context_header = (
+            f"ID da gravacao: {recording_id}\n"
+            f"Titulo: {recording_title or recording_id}\n"
+            f"Categoria roteada: {spec.session_type} ({spec.label_pt})\n"
+            f"Origem do roteamento: {triage.routing_source} (confianca: {triage.routing_confidence})\n"
+            f"Participantes estimados: {triage.estimated_participants}\n"
+            f"Audio bruto anexado: {'SIM' if attach_audio else 'NAO (apenas texto/transcricao)'}\n"
+            f"Sinais iniciais da triagem: {', '.join(triage.urgency_flags) if triage.urgency_flags else 'nenhum'}\n\n"
+            f"INSTRUCOES DA TAREFA:\n{spec.turn1_instructions}\n\n"
+            f"TRANSCRICAO E MARCADORES DISPONIVEIS:\n{(transcript_text or '').strip() or '(somente audio bruto)'}"
         )
+        user_parts.append(types.Part.from_text(text=context_header))
+        user_content = types.Content(role="user", parts=user_parts)
 
-        response_turn_1 = self._call_with_retry(
-            model=self._settings.model_clinical,
-            contents=[user_content_turn_1],
-            config=config_turn_1,
+        thought_signature_preserved = False
+
+        if spec.use_two_turn:
+            turn1_config = types.GenerateContentConfig(
+                system_instruction=spec.turn1_system,
+                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
+                max_output_tokens=self._settings.max_output_tokens,
+            )
+            turn1_response = self._client.models.generate_content(
+                model=model_name,
+                contents=[user_content],
+                config=turn1_config,
+            )
+            if not turn1_response.candidates or not turn1_response.candidates[0].content:
+                raise RuntimeError(f"Turno 1 ({model_name}) nao retornou conteudo valido para {recording_id}.")
+
+            turn1_content = turn1_response.candidates[0].content
+            thought_signature_preserved = self._has_thought_signature(turn1_content)
+
+            turn2_user_content = types.Content(
+                role="user",
+                parts=[types.Part.from_text(text=spec.turn2_instructions)],
+            )
+            turn2_config = types.GenerateContentConfig(
+                system_instruction=spec.turn1_system,
+                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
+                max_output_tokens=self._settings.max_output_tokens,
+                response_mime_type="application/json",
+                response_schema=_StructuredSynthesisPayload,
+            )
+            turn2_response = self._client.models.generate_content(
+                model=model_name,
+                contents=[user_content, turn1_content, turn2_user_content],
+                config=turn2_config,
+            )
+            payload = self._parse_structured_response(turn2_response, _StructuredSynthesisPayload)
+        else:
+            single_config = types.GenerateContentConfig(
+                system_instruction=spec.turn1_system,
+                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
+                max_output_tokens=self._settings.max_output_tokens,
+                response_mime_type="application/json",
+                response_schema=_StructuredSynthesisPayload,
+            )
+            single_response = self._client.models.generate_content(
+                model=model_name,
+                contents=[user_content],
+                config=single_config,
+            )
+            payload = self._parse_structured_response(single_response, _StructuredSynthesisPayload)
+
+        return ClinicalSynthesisResult(
+            recording_id=recording_id,
+            session_type=triage.session_type,
+            document_title=spec.document_header,
+            anamnese_medicina_direta_plain_text=sanitize_medicina_direta_plain_text(
+                payload.anamnese_medicina_direta_plain_text
+            ),
+            psychopharmacology_and_plan_plain_text=sanitize_medicina_direta_plain_text(
+                payload.psychopharmacology_and_plan_plain_text
+            ),
+            prosody_audit=payload.prosody_audit if triage.session_type == "consulta_clinica" else [],
+            safety_red_flags=[sanitize_medicina_direta_plain_text(flag) for flag in payload.safety_red_flags if flag.strip()],
+            model_used=model_name,
+            thought_signature_preserved=thought_signature_preserved,
+            routing_source=triage.routing_source,
+            routing_confidence=triage.routing_confidence,
+            routing_rationale=triage.routing_rationale,
         )
-
-        if not response_turn_1.candidates or not response_turn_1.candidates[0].content:
-            raise RuntimeError(f"Turno 1 do {self._settings.model_clinical} nao retornou conteudo valido.")
-
-        model_content_turn_1 = response_turn_1.candidates[0].content
-        thought_signature_preserved = any(
-            getattr(part, "thought_signature", None) is not None
-            for part in (model_content_turn_1.parts or [])
-        )
-
-        turn_2_instructions = (
-            "Revise criticamente sua analise do turno anterior para eliminar qualquer extrapolacao "
-            "nao sustentada pelo audio ou transcricao e entregue o artefato final estritamente no schema JSON.\n"
-            "Regras de formatacao para o prontuario Medicina Direta:\n"
-            "- Os campos anamnese_medicina_direta_plain_text e psychopharmacology_and_plan_plain_text "
-            "devem ser escritos em portugues brasileiro clinico objetivo e em TEXTO PURO LIMPO, "
-            "sem absolutamente nenhum caractere Markdown (proibido **, ##, *, crases ou tabelas).\n"
-            "- Use secoes em CAIXA ALTA seguidas de quebra de linha (ex.: QUEIXA PRINCIPAL E HMA, "
-            "EXAME DO ESTADO MENTAL E PROSODIA, MEDICACOES EM USO, IMPRESSAO CLINICA, CONDUTA E PLANO).\n"
-            "- Mantenha a auditoria de prosodia detalhada em prosody_audit com timestamps MM:SS."
-        )
-
-        user_content_turn_2 = types.Content(
-            role="user",
-            parts=[types.Part.from_text(text=turn_2_instructions)],
-        )
-
-        config_turn_2 = types.GenerateContentConfig(
-            thinking_config=types.ThinkingConfig(thinking_level=self._settings.clinical_thinking_level),
-            max_output_tokens=self._settings.max_output_tokens,
-            response_mime_type="application/json",
-            response_schema=ClinicalSynthesisResult,
-        )
-
-        response_turn_2 = self._call_with_retry(
-            model=self._settings.model_clinical,
-            contents=[user_content_turn_1, model_content_turn_1, user_content_turn_2],
-            config=config_turn_2,
-        )
-
-        if not response_turn_2.text:
-            raise RuntimeError(f"Turno 2 do {self._settings.model_clinical} nao retornou JSON estruturado.")
-
-        result = ClinicalSynthesisResult.model_validate_json(response_turn_2.text)
-        result.recording_id = recording_id
-        result.session_type = triage.session_type
-        result.anamnese_medicina_direta_plain_text = sanitize_medicina_direta_plain_text(
-            result.anamnese_medicina_direta_plain_text
-        )
-        result.psychopharmacology_and_plan_plain_text = sanitize_medicina_direta_plain_text(
-            result.psychopharmacology_and_plan_plain_text
-        )
-        result.model_used = self._settings.model_clinical
-        result.thought_signature_preserved = thought_signature_preserved
-        return result

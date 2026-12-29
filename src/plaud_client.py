@@ -89,8 +89,38 @@ def _extract_recordings_list(parsed: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _extract_folder_path_from_payload(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    containers = [payload]
+    if isinstance(payload.get("data"), dict):
+        containers.append(payload["data"])
+    if isinstance(payload.get("node"), dict):
+        containers.append(payload["node"])
+
+    for obj in containers:
+        for key in ("folder_path", "path", "folder_name", "parent_name"):
+            val = obj.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip().strip("/")
+        for list_key in ("ancestors", "ancestor_path", "parents", "breadcrumbs"):
+            items = obj.get(list_key)
+            if isinstance(items, list) and items:
+                names = []
+                for entry in items:
+                    if isinstance(entry, str) and entry.strip():
+                        names.append(entry.strip())
+                    elif isinstance(entry, dict):
+                        nm = str(entry.get("name") or entry.get("title") or "").strip()
+                        if nm and nm.lower() not in {"root", "my files", "all files"}:
+                            names.append(nm)
+                if names:
+                    return "/".join(names)
+    return ""
+
+
 class PlaudCliAdapter:
-    """Adaptador V2 para @plaud-ai/cli sem telemetria e com rotacao segura de credenciais."""
+    """Adaptador V2 para @plaud-ai/cli sem telemetria, com leitura de pastas e download seletivo."""
 
     def __init__(self, secret_content: str) -> None:
         self._runtime_home = Path(tempfile.mkdtemp(prefix="plaud_home_"))
@@ -166,7 +196,7 @@ class PlaudCliAdapter:
 
         return completed.stdout
 
-    def list_recent_recordings(self, limit: int = 10) -> list[PlaudRecordingMetadata]:
+    def list_recent_recordings(self, limit: int = 15) -> list[PlaudRecordingMetadata]:
         safe_limit = max(1, min(limit, 100))
         raw_output = self._run_cli(["recordings", "list", "--limit", str(safe_limit), "--json"], timeout_seconds=60)
         try:
@@ -197,22 +227,39 @@ class PlaudCliAdapter:
                 or _parse_timestamp(entry.get("create_time"))
             )
 
+            folder_path = _extract_folder_path_from_payload(entry)
+            parent_node_id = str(entry.get("parent_id") or entry.get("folder_id") or entry.get("node_id") or "").strip() or None
+
             recordings.append(
                 PlaudRecordingMetadata(
                     recording_id=rec_id,
                     title=str(entry.get("title") or entry.get("name") or entry.get("filename") or "Gravacao Plaud"),
                     duration_seconds=max(0, int(raw_duration)),
                     created_at=created_at,
+                    folder_path=folder_path,
+                    parent_node_id=parent_node_id,
                 )
             )
         return recordings
+
+    def resolve_recording_folder_path(self, rec: PlaudRecordingMetadata) -> str:
+        if rec.folder_path:
+            return rec.folder_path
+        lookup_id = rec.parent_node_id or rec.recording_id
+        try:
+            raw_output = self._run_cli(["recordings", "node", lookup_id, "--json"], timeout_seconds=20)
+            parsed = json.loads(raw_output)
+            return _extract_folder_path_from_payload(parsed)
+        except Exception as exc:
+            logger.debug("Consulta de pasta opcional via 'recordings node' indisponivel para %s: %s", rec.recording_id, exc)
+            return ""
 
     def is_recording_ready(self, recording_id: str) -> bool:
         try:
             raw_output = self._run_cli(["recordings", "status", recording_id, "--json"], timeout_seconds=30)
             parsed = json.loads(raw_output)
         except (PlaudCliError, json.JSONDecodeError) as exc:
-            logger.warning("Nao foi possivel consultar status V2 de %s (%s). Prosseguindo com download.", recording_id, exc)
+            logger.warning("Nao foi possivel consultar status V2 de %s (%s). Prosseguindo.", recording_id, exc)
             return True
 
         status_candidates: list[str] = []
@@ -228,7 +275,8 @@ class PlaudCliAdapter:
 
         return not any(status in _PENDING_STATUS_VALUES for status in status_candidates)
 
-    def _download_audio_file(self, recording_id: str, output_dir: Path) -> tuple[Optional[Path], str]:
+    def download_audio_file(self, recording_id: str, output_dir: Path) -> tuple[Optional[Path], str]:
+        output_dir.mkdir(parents=True, exist_ok=True)
         raw_target = output_dir / f"{recording_id}.audio"
         try:
             self._run_cli(
@@ -256,7 +304,8 @@ class PlaudCliAdapter:
         raw_target.rename(final_audio)
         return final_audio, mime_type
 
-    def _fetch_transcript_and_highlights(self, recording_id: str, output_dir: Path) -> str:
+    def fetch_transcript_and_highlights(self, recording_id: str, output_dir: Path) -> str:
+        output_dir.mkdir(parents=True, exist_ok=True)
         transcript_target = output_dir / f"{recording_id}_transcript.txt"
         highlights_target = output_dir / f"{recording_id}_highlights.json"
 
@@ -290,7 +339,7 @@ class PlaudCliAdapter:
 
         if highlights_text and transcript_text:
             return (
-                "=== MARCACOES FISICAS DO BOTAO NOTEPIN S (HIGHLIGHTS — PRIORIDADE NA AUDITORIA DE PROSODIA) ===\n"
+                "=== MARCACOES FISICAS DO BOTAO NOTEPIN S (HIGHLIGHTS — PRIORIDADE NA AUDITORIA) ===\n"
                 f"{highlights_text}\n\n"
                 "=== TRANSCRICAO DIARIZADA ===\n"
                 f"{transcript_text}"
@@ -303,9 +352,8 @@ class PlaudCliAdapter:
         return transcript_text
 
     def download_recording_assets(self, recording_id: str, output_dir: Path) -> tuple[Optional[Path], str, str]:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        audio_path, audio_mime_type = self._download_audio_file(recording_id, output_dir)
-        transcript_text = self._fetch_transcript_and_highlights(recording_id, output_dir)
+        transcript_text = self.fetch_transcript_and_highlights(recording_id, output_dir)
+        audio_path, audio_mime_type = self.download_audio_file(recording_id, output_dir)
         return audio_path, audio_mime_type, transcript_text
 
     def export_current_token_state(self) -> tuple[str, str]:

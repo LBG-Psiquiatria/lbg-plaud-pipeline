@@ -6,13 +6,14 @@ from typing import Any
 
 from src.config import Settings
 from src.gcp_services import GcpInfrastructureClient
+from src.prompt_registry import get_session_spec
 from src.schemas import PipelineItemOutcome
 
 logger = logging.getLogger(__name__)
 
 
 class HybridEmailNotifier:
-    """Envia aviso operacional sem PHI para o Workspace com link direto ao Painel Web."""
+    """Envia aviso operacional estritamente sem PHI para o Workspace com link direto ao Painel Web."""
 
     def __init__(self, settings: Settings, infra: GcpInfrastructureClient) -> None:
         self._settings = settings
@@ -60,7 +61,11 @@ class HybridEmailNotifier:
 
         panel_url = self._settings.panel_public_url or fallback_panel_url or "(URL do Painel Cloud Run)"
         total_flags = sum(item.safety_red_flags_count for item in processed)
-        consultas_com_alerta = sum(1 for item in processed if item.safety_red_flags_count > 0)
+        type_counts = Counter(item.session_type or "consulta_clinica" for item in processed)
+        type_lines = [
+            f"- {get_session_spec(stype).label_pt}: {count}"
+            for stype, count in sorted(type_counts.items())
+        ]
 
         subject_prefix = "[ALERTA CLINICO] " if total_flags > 0 else ""
         subject = f"{subject_prefix}LBG Plaud: {len(processed)} nova(s) sessao(oes) processada(s)"
@@ -69,10 +74,14 @@ class HybridEmailNotifier:
             "Aviso operacional automatico - LBG Psiquiatria (sem dados identificaveis de pacientes).",
             "",
             f"Novas gravacoes processadas no lote: {len(processed)}",
-            f"Sessoes com alertas de seguranca sinalizados: {consultas_com_alerta} ({total_flags} alerta(s))",
+            f"Total de alertas sinalizados pela IA: {total_flags}",
+            "",
+            "Distribuicao por categoria:",
+            *type_lines,
+            "",
             f"Retencao no Painel Web: {self._settings.retention_days} dias (audio bruto excluido em 24h).",
             "",
-            "Acesse o Painel Web para copiar em 1 clique para o Medicina Direta e abrir os PDFs de prosodia:",
+            "Acesse o Painel Web:",
             panel_url,
         ]
         sent, _ = self._send_workspace_email(subject, "\n".join(lines))
@@ -92,6 +101,7 @@ class HybridEmailNotifier:
         pending_count = len(pending)
         sessions_with_alerts = sum(1 for item in pending if int(item.get("safety_red_flags_count") or 0) > 0)
         total_alerts = sum(int(item.get("safety_red_flags_count") or 0) for item in pending)
+        type_counts = dict(Counter(str(item.get("session_type") or "consulta_clinica") for item in pending))
 
         if pending_count == 0 and not send_if_empty:
             return {
@@ -99,7 +109,8 @@ class HybridEmailNotifier:
                 "pending_count": 0,
                 "sessions_with_alerts": 0,
                 "total_alerts": 0,
-                "detail": "Nenhuma sessao pendente de lancamento; envio matinal dispensado.",
+                "counts_by_type": {},
+                "detail": "Nenhuma sessao pendente; envio matinal dispensado.",
             }
 
         panel_url = self._settings.panel_public_url or fallback_panel_url or "(URL do Painel Cloud Run)"
@@ -109,7 +120,7 @@ class HybridEmailNotifier:
             lines = [
                 "Resumo matinal automatico - LBG Psiquiatria (sem dados identificaveis de pacientes).",
                 "",
-                "Status: Todas as sessoes dos ultimos 14 dias ja foram lancadas ou nao ha novos registros.",
+                "Status: Todas as sessoes dos ultimos 14 dias ja foram revisadas/lancadas ou nao ha novos registros.",
                 "",
                 "Link do Painel Web:",
                 panel_url,
@@ -122,21 +133,37 @@ class HybridEmailNotifier:
                 formatted = f"{parts[2]}/{parts[1]}/{parts[0]}" if len(parts) == 3 else iso_date
                 date_breakdown.append(f"- {formatted}: {date_counts[iso_date]} sessao(oes) pendente(s)")
 
+            type_order = [
+                "consulta_clinica",
+                "reuniao_clinica_fellowship",
+                "aula_congresso",
+                "reuniao_externa",
+                "nota_rapida",
+            ]
+            type_breakdown = [
+                f"- {get_session_spec(st).label_pt}: {type_counts[st]}"
+                for st in type_order
+                if type_counts.get(st, 0) > 0
+            ]
+
             subject_prefix = "[ALERTA CLINICO] " if total_alerts > 0 else ""
             subject = f"{subject_prefix}LBG Plaud (Resumo Matinal): {pending_count} sessao(oes) pendente(s)"
 
             lines = [
                 "Resumo matinal automatico - LBG Psiquiatria (sem dados identificaveis de pacientes).",
                 "",
-                f"Total de sessoes pendentes para o Medicina Direta: {pending_count}",
-                f"Sessoes com alertas de seguranca sinalizados pela IA: {sessions_with_alerts} ({total_alerts} alerta(s))",
+                f"Total de sessoes pendentes no Painel Web: {pending_count}",
+                f"Sessoes com alertas/pontos criticos sinalizados: {sessions_with_alerts} ({total_alerts} alerta(s))",
                 "",
-                "Distribuicao por data de atendimento:",
+                "Distribuicao por categoria:",
+                *type_breakdown,
+                "",
+                "Distribuicao por data de gravacao:",
                 *date_breakdown,
                 "",
                 f"Politica de retencao: audio bruto 24h | textos e PDFs {self._settings.retention_days} dias.",
                 "",
-                "Acesse o Painel Web para revisao, copia em 1 clique e abertura dos PDFs de prosodia:",
+                "Acesse o Painel Web para revisao, copia em 1 clique e abertura dos PDFs:",
                 panel_url,
             ]
 
@@ -146,5 +173,6 @@ class HybridEmailNotifier:
             "pending_count": pending_count,
             "sessions_with_alerts": sessions_with_alerts,
             "total_alerts": total_alerts,
+            "counts_by_type": type_counts,
             "detail": detail,
         }

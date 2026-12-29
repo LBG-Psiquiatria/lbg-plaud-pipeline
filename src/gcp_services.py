@@ -112,7 +112,7 @@ class GcpInfrastructureClient:
         if not snapshot.exists:
             return False
         data = snapshot.to_dict() or {}
-        return data.get("status") in {"processed", "skipped_disposable"}
+        return data.get("status") in {"processed", "skipped_disposable", "skipped_ignored_folder"}
 
     def save_consultation_record(
         self,
@@ -121,15 +121,24 @@ class GcpInfrastructureClient:
         recording_title: Optional[str] = None,
         session_type: Optional[str] = None,
         medicina_direta_full_text: Optional[str] = None,
+        source_transcript: Optional[str] = None,
         prosody_audit: Optional[list[dict[str, Any]]] = None,
         safety_red_flags: Optional[list[str]] = None,
         pdf_gcs_uri: Optional[str] = None,
         deliverable_gcs_uri: Optional[str] = None,
         model_used: Optional[str] = None,
         thought_signature_preserved: bool = False,
+        routing_source: str = "vertex_semantic",
+        routing_confidence: str = "alta",
+        routing_rationale: str = "",
+        folder_path: str = "",
+        audio_used: bool = False,
         error_detail: Optional[str] = None,
         ttl_days: Optional[int] = None,
         recorded_at: Optional[datetime] = None,
+        consultation_date_br: Optional[str] = None,
+        consultation_time_br: Optional[str] = None,
+        launched_in_ehr: Optional[bool] = None,
     ) -> None:
         now_utc = datetime.now(timezone.utc)
         effective_dt = recorded_at.astimezone(BRT_TZ) if recorded_at else now_utc.astimezone(BRT_TZ)
@@ -141,8 +150,8 @@ class GcpInfrastructureClient:
             "recording_title": recording_title or recording_id,
             "status": status,
             "session_type": session_type,
-            "consultation_date_br": effective_dt.strftime("%Y-%m-%d"),
-            "consultation_time_br": effective_dt.strftime("%H:%M"),
+            "consultation_date_br": consultation_date_br or effective_dt.strftime("%Y-%m-%d"),
+            "consultation_time_br": consultation_time_br or effective_dt.strftime("%H:%M"),
             "medicina_direta_full_text": medicina_direta_full_text,
             "prosody_audit": prosody_audit or [],
             "safety_red_flags": flags,
@@ -151,21 +160,36 @@ class GcpInfrastructureClient:
             "deliverable_gcs_uri": deliverable_gcs_uri,
             "model_used": model_used,
             "thought_signature_preserved": thought_signature_preserved,
+            "routing_source": routing_source,
+            "routing_confidence": routing_confidence,
+            "routing_rationale": routing_rationale,
+            "folder_path": folder_path,
+            "audio_used": audio_used,
             "error_detail": error_detail,
-            "launched_in_ehr": False,
+            "launched_in_ehr": False if launched_in_ehr is None else launched_in_ehr,
             "updated_at": now_utc,
             "expire_at": now_utc + timedelta(days=effective_ttl_days),
         }
+
+        if source_transcript is not None:
+            limit = self._settings.max_stored_transcript_chars
+            payload["source_transcript"] = source_transcript[:limit]
+
         self._collection.document(recording_id).set(payload, merge=True)
 
-    def get_consultation(self, recording_id: str) -> Optional[dict[str, Any]]:
+    def get_consultation_raw(self, recording_id: str) -> Optional[dict[str, Any]]:
         snapshot = self._collection.document(recording_id).get()
         if not snapshot.exists:
             return None
-        data = snapshot.to_dict() or {}
+        return snapshot.to_dict() or {}
+
+    def get_consultation(self, recording_id: str) -> Optional[dict[str, Any]]:
+        data = self.get_consultation_raw(recording_id)
+        if data is None:
+            return None
         return self._serialize_consultation(data)
 
-    def list_active_consultations(self, limit: int = 120) -> list[dict[str, Any]]:
+    def list_active_consultations(self, limit: int = 150) -> list[dict[str, Any]]:
         now_utc = datetime.now(timezone.utc)
         query = self._collection.order_by("updated_at", direction=firestore.Query.DESCENDING).limit(limit)
         items: list[dict[str, Any]] = []
@@ -230,6 +254,12 @@ class GcpInfrastructureClient:
             "deliverable_gcs_uri": data.get("deliverable_gcs_uri"),
             "model_used": data.get("model_used") or "gemini-4-neon",
             "thought_signature_preserved": bool(data.get("thought_signature_preserved")),
+            "routing_source": data.get("routing_source") or "vertex_semantic",
+            "routing_confidence": data.get("routing_confidence") or "alta",
+            "routing_rationale": data.get("routing_rationale") or "",
+            "folder_path": data.get("folder_path") or "",
+            "audio_used": bool(data.get("audio_used")),
+            "can_reclassify": bool((data.get("source_transcript") or "").strip()),
             "launched_in_ehr": bool(data.get("launched_in_ehr")),
             "error_detail": data.get("error_detail"),
             "expire_at_iso": expire_at.isoformat() if isinstance(expire_at, datetime) else None,

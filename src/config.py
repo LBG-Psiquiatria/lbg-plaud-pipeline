@@ -4,7 +4,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Configuracao centralizada e tipada do pipeline clinico LBG Plaud."""
+    """Configuracao centralizada e tipada do pipeline multi-contexto LBG Plaud (v3.0)."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -24,10 +24,23 @@ class Settings(BaseSettings):
 
     model_clinical: str = Field(default="gemini-4-neon")
     clinical_thinking_level: Literal["LOW", "MEDIUM", "HIGH", "XHIGH"] = Field(default="HIGH")
+
+    model_external_meeting: str = Field(default="gemini-4-neon")
+    external_meeting_thinking_level: Literal["LOW", "MEDIUM", "HIGH", "XHIGH"] = Field(default="MEDIUM")
+
+    model_quick_note: str = Field(default="gemini-helium")
+    quick_note_thinking_level: Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"] = Field(default="MEDIUM")
+
     max_output_tokens: int = Field(default=65536, ge=2048, le=65536)
 
-    retention_days: int = Field(default=14, ge=1, le=30, description="Retencao de texto e PDF no painel web")
+    retention_days: int = Field(default=14, ge=1, le=30, description="Retencao de texto, transcricao e PDF no painel web")
     session_ttl_days: int = Field(default=7, ge=1, le=30, description="Validade da sessao web autenticada")
+    max_stored_transcript_chars: int = Field(
+        default=120000,
+        ge=10000,
+        le=500000,
+        description="Limite de caracteres da transcricao retida no Firestore (14d) para reclassificacao em 1 clique",
+    )
 
     gcs_audio_bucket: str = Field(default="", description="Bucket privado com lifecycle 24h raw / 14d deliverables")
     plaud_token_secret_id: str = Field(default="plaud-cli-tokens")
