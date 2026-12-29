@@ -1,0 +1,17 @@
+.git
+.gitignore
+.devcontainer/
+scripts/
+__pycache__/
+.venv/
+venv/
+.env
+.env.*
+tokens.json
+.plaud/
+*.wav
+*.mp3
+*.m4a
+*.pdf
+*.zip
+README.md

@@ -1,0 +1,28 @@
+# Ambientes e cache Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Credenciais, segredos e tokens OAuth
+.env
+.env.*
+tokens.json
+.plaud/
+*.key
+*.pem
+*service-account*.json
+credentials*.json
+
+# Dados clinicos e artefatos de audio/entrega (LGPD)
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.flac
+*.pdf
+*.zip
+tmp/
+downloads/
+output/
