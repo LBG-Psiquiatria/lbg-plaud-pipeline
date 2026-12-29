@@ -16,14 +16,15 @@ class Settings(BaseSettings):
     gcp_region: str = Field(default="us-east4", description="Regiao padrao Cloud Run, GCS e Firestore")
     vertex_location: Literal["global"] = Field(
         default="global",
-        description="Endpoint global obrigatorio para modelos Gemini 3.x e 4.x",
+        description="Endpoint global obrigatorio para modelos Gemini Helium e familia Gemini 4",
     )
 
-    model_triage: str = Field(default="gemini-3.8-flash")
-    triage_thinking_level: Literal["MINIMAL", "LOW", "MEDIUM"] = Field(default="LOW")
+    model_triage: str = Field(default="gemini-helium")
+    triage_thinking_level: Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"] = Field(default="LOW")
 
-    model_clinical: str = Field(default="gemini-4-argon")
-    clinical_thinking_level: Literal["LOW", "MEDIUM", "HIGH"] = Field(default="MEDIUM")
+    model_clinical: str = Field(default="gemini-4-neon")
+    clinical_thinking_level: Literal["LOW", "MEDIUM", "HIGH", "XHIGH"] = Field(default="HIGH")
+    max_output_tokens: int = Field(default=65536, ge=2048, le=65536)
 
     gcs_audio_bucket: str = Field(default="", description="Bucket privado com lifecycle de 24h")
     plaud_token_secret_id: str = Field(default="plaud-cli-tokens")

@@ -22,7 +22,7 @@ class TriageClassification(BaseModel):
     estimated_participants: int = Field(..., ge=1, le=20)
     urgency_flags: list[str] = Field(default_factory=list)
     clinical_context_summary: str = Field(..., min_length=1)
-    requires_frontier_argon: bool = Field(default=True)
+    requires_frontier_clinical: bool = Field(default=True)
 
 
 class ProsodyAuditItem(BaseModel):
@@ -51,7 +51,7 @@ class ClinicalSynthesisResult(BaseModel):
     )
     prosody_audit: list[ProsodyAuditItem] = Field(default_factory=list)
     safety_red_flags: list[str] = Field(default_factory=list)
-    model_used: str = Field(default="gemini-4-argon")
+    model_used: str = Field(default="gemini-4-neon")
     thought_signature_preserved: bool = Field(default=False)
 
 

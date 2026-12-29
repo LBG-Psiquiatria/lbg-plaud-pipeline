@@ -39,7 +39,12 @@ class VertexClinicalEngine:
             location=settings.vertex_location,
         )
 
-    def _call_with_retry(self, model: str, contents: list[types.Content], config: types.GenerateContentConfig) -> types.GenerateContentResponse:
+    def _call_with_retry(
+        self,
+        model: str,
+        contents: list[types.Content],
+        config: types.GenerateContentConfig,
+    ) -> types.GenerateContentResponse:
         max_attempts = 4
         base_delay = 2.0
         for attempt in range(1, max_attempts + 1):
@@ -80,7 +85,7 @@ class VertexClinicalEngine:
             "(consulta_clinica, aula_congresso, nota_rapida ou descartavel), "
             "o numero estimado de participantes, eventuais sinais de alerta de seguranca "
             "(ideacao suicida, risco de auto/heteroagressao, sintomas psicoticos agudos, delirium) "
-            "e se a sessao exige raciocinio multimodal profundo no modelo de fronteira."
+            "e se a sessao exige raciocinio multimodal profundo no modelo clinico de fronteira."
         )
 
         parts: list[types.Part] = [types.Part.from_text(text=triage_prompt)]
@@ -93,8 +98,8 @@ class VertexClinicalEngine:
 
         contents = [types.Content(role="user", parts=parts)]
         config = types.GenerateContentConfig(
-            temperature=0.1,
             thinking_config=types.ThinkingConfig(thinking_level=self._settings.triage_thinking_level),
+            max_output_tokens=4096,
             response_mime_type="application/json",
             response_schema=TriageClassification,
         )
@@ -105,7 +110,7 @@ class VertexClinicalEngine:
             config=config,
         )
         if not response.text:
-            raise RuntimeError("Resposta vazia do modelo de triagem na Vertex AI.")
+            raise RuntimeError(f"Resposta vazia do modelo de triagem ({self._settings.model_triage}).")
         return TriageClassification.model_validate_json(response.text)
 
     def synthesize_clinical_session(
@@ -141,8 +146,8 @@ class VertexClinicalEngine:
 
         user_content_turn_1 = types.Content(role="user", parts=turn_1_parts)
         config_turn_1 = types.GenerateContentConfig(
-            temperature=0.2,
             thinking_config=types.ThinkingConfig(thinking_level=self._settings.clinical_thinking_level),
+            max_output_tokens=self._settings.max_output_tokens,
         )
 
         response_turn_1 = self._call_with_retry(
@@ -152,7 +157,7 @@ class VertexClinicalEngine:
         )
 
         if not response_turn_1.candidates or not response_turn_1.candidates[0].content:
-            raise RuntimeError("Turno 1 do gemini-4-neon nao retornou conteudo valido.")
+            raise RuntimeError(f"Turno 1 do {self._settings.model_clinical} nao retornou conteudo valido.")
 
         model_content_turn_1 = response_turn_1.candidates[0].content
         thought_signature_preserved = any(
@@ -178,8 +183,8 @@ class VertexClinicalEngine:
         )
 
         config_turn_2 = types.GenerateContentConfig(
-            temperature=0.1,
             thinking_config=types.ThinkingConfig(thinking_level=self._settings.clinical_thinking_level),
+            max_output_tokens=self._settings.max_output_tokens,
             response_mime_type="application/json",
             response_schema=ClinicalSynthesisResult,
         )
@@ -191,7 +196,7 @@ class VertexClinicalEngine:
         )
 
         if not response_turn_2.text:
-            raise RuntimeError("Turno 2 do gemini-4-neon nao retornou JSON estruturado.")
+            raise RuntimeError(f"Turno 2 do {self._settings.model_clinical} nao retornou JSON estruturado.")
 
         result = ClinicalSynthesisResult.model_validate_json(response_turn_2.text)
         result.recording_id = recording_id
