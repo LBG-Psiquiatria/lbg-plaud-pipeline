@@ -1,6 +1,8 @@
 import logging
 import smtplib
+from collections import Counter
 from email.message import EmailMessage
+from typing import Any
 
 from src.config import Settings
 from src.gcp_services import GcpInfrastructureClient
@@ -16,17 +18,44 @@ class HybridEmailNotifier:
         self._settings = settings
         self._infra = infra
 
+    def _load_clean_smtp_password(self) -> str | None:
+        raw_password = self._infra.get_optional_secret_text(self._settings.smtp_password_secret_id)
+        if not raw_password:
+            return None
+        cleaned = "".join(raw_password.split())
+        return cleaned or None
+
+    def _send_workspace_email(self, subject: str, body: str) -> tuple[bool, str]:
+        smtp_password = self._load_clean_smtp_password()
+        if not smtp_password:
+            msg = f"Segredo '{self._settings.smtp_password_secret_id}' nao configurado."
+            logger.info("%s Pulando envio de e-mail.", msg)
+            return False, msg
+
+        email_msg = EmailMessage()
+        email_msg["Subject"] = subject
+        email_msg["From"] = self._settings.destination_email
+        email_msg["To"] = self._settings.destination_email
+        email_msg.set_content(body)
+
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
+                smtp.login(self._settings.destination_email, smtp_password)
+                smtp.send_message(email_msg)
+            logger.info("Aviso operacional sem PHI enviado para %s.", self._settings.destination_email)
+            return True, f"E-mail enviado com sucesso para {self._settings.destination_email}."
+        except smtplib.SMTPAuthenticationError as exc:
+            err = "Falha de autenticacao SMTP no Workspace. Verifique a Senha de App e a 2FA."
+            logger.error("%s (%s)", err, exc)
+            return False, err
+        except Exception as exc:
+            err = f"Falha ao enviar e-mail via Workspace SMTP: {exc}"
+            logger.error(err)
+            return False, err
+
     def send_nightly_digest(self, outcomes: list[PipelineItemOutcome], fallback_panel_url: str = "") -> bool:
         processed = [item for item in outcomes if item.status == "processed"]
         if not processed:
-            return False
-
-        smtp_password = self._infra.get_optional_secret_text(self._settings.smtp_password_secret_id)
-        if not smtp_password:
-            logger.info(
-                "Segredo '%s' nao configurado; pulando envio de e-mail matinal (dados disponiveis no Painel Web).",
-                self._settings.smtp_password_secret_id,
-            )
             return False
 
         panel_url = self._settings.panel_public_url or fallback_panel_url or "(URL do Painel Cloud Run)"
@@ -34,33 +63,88 @@ class HybridEmailNotifier:
         consultas_com_alerta = sum(1 for item in processed if item.safety_red_flags_count > 0)
 
         subject_prefix = "[ALERTA CLINICO] " if total_flags > 0 else ""
-        subject = (
-            f"{subject_prefix}LBG Plaud: {len(processed)} sessao(oes) pronta(s) para o Medicina Direta"
-        )
+        subject = f"{subject_prefix}LBG Plaud: {len(processed)} nova(s) sessao(oes) processada(s)"
 
         lines = [
-            "Resumo operacional automatico - LBG Psiquiatria (sem dados identificaveis de pacientes).",
+            "Aviso operacional automatico - LBG Psiquiatria (sem dados identificaveis de pacientes).",
             "",
-            f"Novas gravacoes processadas: {len(processed)}",
-            f"Sessoes com alertas de seguranca sinalizados pela IA: {consultas_com_alerta} ({total_flags} alerta(s))",
-            f"Retencao no Painel Web: {self._settings.retention_days} dias (audio bruto excluido em D+0).",
+            f"Novas gravacoes processadas no lote: {len(processed)}",
+            f"Sessoes com alertas de seguranca sinalizados: {consultas_com_alerta} ({total_flags} alerta(s))",
+            f"Retencao no Painel Web: {self._settings.retention_days} dias (audio bruto excluido em 24h).",
             "",
-            f"Acesse o Painel Web para copiar em 1 clique e abrir os PDFs de prosodia:",
+            "Acesse o Painel Web para copiar em 1 clique para o Medicina Direta e abrir os PDFs de prosodia:",
             panel_url,
         ]
+        sent, _ = self._send_workspace_email(subject, "\n".join(lines))
+        return sent
 
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = self._settings.destination_email
-        msg["To"] = self._settings.destination_email
-        msg.set_content("\n".join(lines))
+    def send_pending_morning_digest(
+        self,
+        active_items: list[dict[str, Any]],
+        fallback_panel_url: str = "",
+        send_if_empty: bool = False,
+    ) -> dict[str, Any]:
+        pending = [
+            item
+            for item in active_items
+            if item.get("status") == "processed" and not item.get("launched_in_ehr")
+        ]
+        pending_count = len(pending)
+        sessions_with_alerts = sum(1 for item in pending if int(item.get("safety_red_flags_count") or 0) > 0)
+        total_alerts = sum(int(item.get("safety_red_flags_count") or 0) for item in pending)
 
-        try:
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
-                smtp.login(self._settings.destination_email, smtp_password)
-                smtp.send_message(msg)
-            logger.info("Resumo matinal sem PHI enviado para %s.", self._settings.destination_email)
-            return True
-        except Exception as exc:
-            logger.error("Falha ao enviar e-mail matinal via Workspace SMTP: %s", exc)
-            return False
+        if pending_count == 0 and not send_if_empty:
+            return {
+                "email_sent": False,
+                "pending_count": 0,
+                "sessions_with_alerts": 0,
+                "total_alerts": 0,
+                "detail": "Nenhuma sessao pendente de lancamento; envio matinal dispensado.",
+            }
+
+        panel_url = self._settings.panel_public_url or fallback_panel_url or "(URL do Painel Cloud Run)"
+
+        if pending_count == 0:
+            subject = "LBG Plaud (Resumo Matinal): Nenhuma sessao pendente no Painel"
+            lines = [
+                "Resumo matinal automatico - LBG Psiquiatria (sem dados identificaveis de pacientes).",
+                "",
+                "Status: Todas as sessoes dos ultimos 14 dias ja foram lancadas ou nao ha novos registros.",
+                "",
+                "Link do Painel Web:",
+                panel_url,
+            ]
+        else:
+            date_counts = Counter(str(item.get("consultation_date_br") or "Sem data") for item in pending)
+            date_breakdown = []
+            for iso_date in sorted(date_counts.keys(), reverse=True):
+                parts = iso_date.split("-")
+                formatted = f"{parts[2]}/{parts[1]}/{parts[0]}" if len(parts) == 3 else iso_date
+                date_breakdown.append(f"- {formatted}: {date_counts[iso_date]} sessao(oes) pendente(s)")
+
+            subject_prefix = "[ALERTA CLINICO] " if total_alerts > 0 else ""
+            subject = f"{subject_prefix}LBG Plaud (Resumo Matinal): {pending_count} sessao(oes) pendente(s)"
+
+            lines = [
+                "Resumo matinal automatico - LBG Psiquiatria (sem dados identificaveis de pacientes).",
+                "",
+                f"Total de sessoes pendentes para o Medicina Direta: {pending_count}",
+                f"Sessoes com alertas de seguranca sinalizados pela IA: {sessions_with_alerts} ({total_alerts} alerta(s))",
+                "",
+                "Distribuicao por data de atendimento:",
+                *date_breakdown,
+                "",
+                f"Politica de retencao: audio bruto 24h | textos e PDFs {self._settings.retention_days} dias.",
+                "",
+                "Acesse o Painel Web para revisao, copia em 1 clique e abertura dos PDFs de prosodia:",
+                panel_url,
+            ]
+
+        sent, detail = self._send_workspace_email(subject, "\n".join(lines))
+        return {
+            "email_sent": sent,
+            "pending_count": pending_count,
+            "sessions_with_alerts": sessions_with_alerts,
+            "total_alerts": total_alerts,
+            "detail": detail,
+        }

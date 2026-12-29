@@ -18,6 +18,8 @@ from src.schemas import (
     AnalyzeGcsRequest,
     LaunchToggleRequest,
     LoginRequest,
+    MorningDigestRequest,
+    MorningDigestResponse,
     NightlySyncRequest,
     NightlySyncResponse,
     PipelineItemOutcome,
@@ -33,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="LBG Plaud Clinical Pipeline",
-    version="2.1.0",
+    version="2.2.0",
     description="Painel privado e worker autonomo multimodal (Vertex AI global + Cloud Run us-east4).",
 )
 
@@ -294,6 +296,20 @@ def api_delete_consultation(recording_id: str, request: Request) -> dict[str, An
     if not deleted:
         raise HTTPException(status_code=404, detail="Registro nao encontrado.")
     return {"recording_id": recording_id, "deleted": True}
+
+
+@app.post("/pipeline/morning-digest", response_model=MorningDigestResponse)
+def send_morning_digest(payload: MorningDigestRequest, request: Request) -> MorningDigestResponse:
+    _, infra, _, auth, notifier = _get_runtime_components()
+    auth.require_pipeline_authorization(request)
+    active_items = infra.list_active_consultations(limit=120)
+    fallback_url = str(request.base_url).rstrip("/")
+    result = notifier.send_pending_morning_digest(
+        active_items=active_items,
+        fallback_panel_url=fallback_url,
+        send_if_empty=payload.send_if_empty,
+    )
+    return MorningDigestResponse(**result)
 
 
 @app.post("/pipeline/analyze-gcs", response_model=PipelineItemOutcome)

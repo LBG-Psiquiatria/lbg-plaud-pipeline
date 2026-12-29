@@ -99,3 +99,18 @@ class LoginRequest(BaseModel):
 
 class LaunchToggleRequest(BaseModel):
     launched: bool
+
+
+class MorningDigestRequest(BaseModel):
+    send_if_empty: bool = Field(
+        default=False,
+        description="Se True, envia e-mail de confirmacao mesmo sem pendencias no painel (util para testes).",
+    )
+
+
+class MorningDigestResponse(BaseModel):
+    email_sent: bool
+    pending_count: int
+    sessions_with_alerts: int
+    total_alerts: int
+    detail: str
