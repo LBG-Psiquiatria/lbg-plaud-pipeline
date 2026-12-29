@@ -1,9 +1,23 @@
+FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#1e3a5f"/>
+  <rect x="4" y="4" width="56" height="56" rx="11" fill="none" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="2"/>
+  <g stroke="#ffffff" stroke-width="4.5" stroke-linecap="round">
+    <line x1="16" y1="26" x2="16" y2="38"/>
+    <line x1="24" y1="19" x2="24" y2="45"/>
+    <line x1="32" y1="13" x2="32" y2="51" stroke="#38bdf8"/>
+    <line x1="40" y1="19" x2="40" y2="45"/>
+    <line x1="48" y1="26" x2="48" y2="38"/>
+  </g>
+</svg>
+"""
+
 LOGIN_HTML = """<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LBG Psiquiatria — Acesso ao Painel Plaud</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
       --bg: #0f172a;
@@ -49,15 +63,15 @@ LOGIN_HTML = """<!DOCTYPE html>
 <body>
   <div class="card">
     <div class="brand">LBG Psiquiatria &bull; Painel Privado</div>
-    <h1>Acesso Clinico Plaud</h1>
-    <p>Digite a frase-senha clinica do Secret Manager para abrir as evolucoes dos ultimos 14 dias. A sessao permanece ativa por 7 dias neste navegador.</p>
+    <h1>Acesso Clínico Plaud</h1>
+    <p>Digite a frase-senha clínica do Secret Manager para abrir as evoluções dos últimos 14 dias. A sessão permanece ativa por 7 dias neste navegador.</p>
     <form id="loginForm">
-      <label for="password">Frase-senha clinica</label>
+      <label for="password">Frase-senha clínica</label>
       <input id="password" type="password" autocomplete="current-password" required autofocus placeholder="Digite sua frase-senha..." />
       <button id="submitBtn" type="submit">Entrar no Painel</button>
       <div id="errorBox" class="error"></div>
     </form>
-    <div class="foot">Audio bruto: expurgo em 24h &bull; Textos e PDFs: expurgo automatico em 14 dias</div>
+    <div class="foot">Áudio bruto: expurgo em 24h &bull; Textos e PDFs: expurgo automático em 14 dias</div>
   </div>
   <script>
     const form = document.getElementById("loginForm");
@@ -79,10 +93,10 @@ LOGIN_HTML = """<!DOCTYPE html>
           window.location.href = "/";
           return;
         }
-        errorBox.textContent = "Frase-senha invalida. Tente novamente.";
+        errorBox.textContent = "Frase-senha inválida. Tente novamente.";
         errorBox.style.display = "block";
       } catch (err) {
-        errorBox.textContent = "Erro de conexao com o servidor.";
+        errorBox.textContent = "Erro de conexão com o servidor.";
         errorBox.style.display = "block";
       } finally {
         submitBtn.disabled = false;
@@ -99,7 +113,8 @@ PANEL_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LBG Psiquiatria — Painel Clinico Plaud</title>
+  <title>LBG Psiquiatria — Painel Clínico Plaud</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
       --bg: #f1f5f9;
@@ -218,8 +233,8 @@ PANEL_HTML = """<!DOCTYPE html>
 <body>
   <header>
     <div class="title-wrap">
-      <h1>LBG Psiquiatria &mdash; Painel Clinico Plaud</h1>
-      <div class="sub">Textos Medicina Direta e PDFs de Prosodia (retencao automatica de 14 dias | audio bruto 24h)</div>
+      <h1>LBG Psiquiatria &mdash; Painel Clínico Plaud</h1>
+      <div class="sub">Textos Medicina Direta e PDFs de Prosódia (retenção automática de 14 dias | áudio bruto 24h)</div>
     </div>
     <div class="top-actions">
       <button class="btn btn-light" id="refreshBtn" type="button">Atualizar</button>
@@ -233,13 +248,13 @@ PANEL_HTML = """<!DOCTYPE html>
         <button class="pill active" data-filter="pending">Pendentes</button>
         <button class="pill" data-filter="all">Todas (14 dias)</button>
         <button class="pill" data-filter="alerts">Com Alertas</button>
-        <button class="pill" data-filter="launched">Lancadas</button>
+        <button class="pill" data-filter="launched">Lançadas</button>
       </div>
-      <input class="search" id="searchInput" type="search" placeholder="Filtrar por ID, titulo ou texto..." />
+      <input class="search" id="searchInput" type="search" placeholder="Filtrar por ID, título ou texto..." />
     </div>
 
     <div id="contentArea">
-      <div class="empty">Carregando sessoes clinicas...</div>
+      <div class="empty">Carregando sessões clínicas...</div>
     </div>
   </main>
 
@@ -278,7 +293,7 @@ PANEL_HTML = """<!DOCTYPE html>
     async function copyPlainText(recordingId, btn) {
       const item = allItems.find(x => x.recording_id === recordingId);
       if (!item || !item.medicina_direta_full_text) {
-        showToast("Texto indisponivel neste registro.");
+        showToast("Texto indisponível neste registro.");
         return;
       }
       try {
@@ -314,12 +329,12 @@ PANEL_HTML = """<!DOCTYPE html>
       const item = allItems.find(x => x.recording_id === recordingId);
       if (item) item.launched_in_ehr = nextState;
       render();
-      showToast(nextState ? "Marcada como lancada no Medicina Direta." : "Retornada para pendentes.");
+      showToast(nextState ? "Marcada como lançada no Medicina Direta." : "Retornada para pendentes.");
     }
 
     async function deleteRecord(recordingId) {
       const ok = window.confirm(
-        `Excluir definitivamente o registro '${recordingId}' e o PDF de prosodia agora? Esta acao nao pode ser desfeita.`
+        `Excluir definitivamente o registro '${recordingId}' e os arquivos associados agora? Esta ação não pode ser desfeita.`
       );
       if (!ok) return;
       const resp = await fetch(`/api/consultations/${encodeURIComponent(recordingId)}`, { method: "DELETE" });
@@ -327,7 +342,7 @@ PANEL_HTML = """<!DOCTYPE html>
       if (!resp.ok) { showToast("Erro ao excluir registro."); return; }
       allItems = allItems.filter(x => x.recording_id !== recordingId);
       render();
-      showToast("Registro e PDF apagados permanentemente.");
+      showToast("Registro e arquivos apagados permanentemente.");
     }
 
     function render() {
@@ -346,7 +361,7 @@ PANEL_HTML = """<!DOCTYPE html>
 
       const container = document.getElementById("contentArea");
       if (filtered.length === 0) {
-        container.innerHTML = `<div class="empty">Nenhuma sessao encontrada para este filtro nos ultimos 14 dias.</div>`;
+        container.innerHTML = `<div class="empty">Nenhuma sessão encontrada para este filtro nos últimos 14 dias.</div>`;
         return;
       }
 
@@ -363,12 +378,13 @@ PANEL_HTML = """<!DOCTYPE html>
       for (const day of sortedDays) {
         const dayItems = grouped.get(day);
         html += `<section class="day-group">`;
-        html += `<div class="day-header"><span>${escapeHtml(formatDateHeading(day))}</span><span>${dayItems.length} sessao(oes)</span></div>`;
+        html += `<div class="day-header"><span>${escapeHtml(formatDateHeading(day))}</span><span>${dayItems.length} sessão(ões)</span></div>`;
 
         for (const item of dayItems) {
           const hasFlags = item.safety_red_flags && item.safety_red_flags.length > 0;
           const cardClass = `card ${item.launched_in_ehr ? "launched" : ""} ${hasFlags && !item.launched_in_ehr ? "has-flags" : ""}`;
           const recIdAttr = escapeHtml(item.recording_id);
+          const recIdUrl = encodeURIComponent(item.recording_id);
 
           html += `<article class="${cardClass}">`;
           html += `<div class="card-top">`;
@@ -382,12 +398,12 @@ PANEL_HTML = """<!DOCTYPE html>
             html += `<span class="badge badge-flag">${item.safety_red_flags.length} Alerta(s)</span>`;
           }
           html += item.launched_in_ehr
-            ? `<span class="badge badge-done">Lancada</span>`
+            ? `<span class="badge badge-done">Lançada</span>`
             : `<span class="badge badge-pending">Pendente</span>`;
           html += `</div></div>`;
 
           if (hasFlags) {
-            html += `<div class="flags-box"><strong>Alertas de Seguranca Sinalizados:</strong><ul>`;
+            html += `<div class="flags-box"><strong>Alertas de Segurança Sinalizados:</strong><ul>`;
             for (const f of item.safety_red_flags) {
               html += `<li>${escapeHtml(f)}</li>`;
             }
@@ -401,24 +417,28 @@ PANEL_HTML = """<!DOCTYPE html>
           html += `<div class="card-actions">`;
           if (item.medicina_direta_full_text) {
             html += `<button class="btn btn-primary" type="button" onclick="copyPlainText('${recIdAttr}', this)">Copiar para Medicina Direta</button>`;
+            html += `<a class="btn btn-outline" href="/api/consultations/${recIdUrl}/txt">Baixar .txt</a>`;
           }
           if (item.has_pdf) {
-            html += `<a class="btn btn-outline" href="/api/consultations/${encodeURIComponent(item.recording_id)}/pdf" target="_blank" rel="noopener">Abrir PDF de Prosodia</a>`;
+            html += `<a class="btn btn-outline" href="/api/consultations/${recIdUrl}/pdf" target="_blank" rel="noopener">Abrir PDF de Prosódia</a>`;
+          }
+          if (item.deliverable_gcs_uri && !item.has_pdf) {
+            html += `<a class="btn btn-outline" href="/api/consultations/${recIdUrl}/zip">Baixar ZIP Legado (AES-256)</a>`;
           }
           html += item.launched_in_ehr
-            ? `<button class="btn btn-outline" type="button" onclick="toggleLaunched('${recIdAttr}', false)">Desmarcar Lancamento</button>`
-            : `<button class="btn btn-outline" type="button" onclick="toggleLaunched('${recIdAttr}', true)">Marcar como Lancada</button>`;
+            ? `<button class="btn btn-outline" type="button" onclick="toggleLaunched('${recIdAttr}', false)">Desmarcar Lançamento</button>`
+            : `<button class="btn btn-outline" type="button" onclick="toggleLaunched('${recIdAttr}', true)">Marcar como Lançada</button>`;
           html += `<button class="btn btn-danger-outline" type="button" onclick="deleteRecord('${recIdAttr}')">Excluir Agora</button>`;
           html += `</div>`;
 
           if (item.medicina_direta_full_text) {
             html += `<details><summary>Visualizar texto puro (Medicina Direta)</summary><pre class="plain-preview">${escapeHtml(item.medicina_direta_full_text)}</pre></details>`;
           } else {
-            html += `<div class="meta-sub">Registro legado anterior ao Painel Web (sem texto em cache no Firestore).</div>`;
+            html += `<div class="meta-sub">Registro legado da v1 (gerado antes do Painel Web). Use "Baixar ZIP Legado" ou "Excluir Agora".</div>`;
           }
 
           if (item.prosody_audit && item.prosody_audit.length > 0) {
-            html += `<details style="margin-top:8px;"><summary>Marcadores de Prosodia (${item.prosody_audit.length})</summary><div class="prosody-list">`;
+            html += `<details style="margin-top:8px;"><summary>Marcadores de Prosódia (${item.prosody_audit.length})</summary><div class="prosody-list">`;
             for (const p of item.prosody_audit) {
               html += `<div class="prosody-item"><strong>[${escapeHtml(p.timestamp_mmss)}] ${escapeHtml(p.speaker_label)}</strong> &mdash; <em>${escapeHtml(p.vocal_marker)} (${escapeHtml(p.confidence)})</em>: ${escapeHtml(p.clinical_interpretation)}</div>`;
             }

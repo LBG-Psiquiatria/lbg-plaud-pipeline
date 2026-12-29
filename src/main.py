@@ -23,7 +23,7 @@ from src.schemas import (
     PipelineItemOutcome,
 )
 from src.vertex_engine import VertexClinicalEngine
-from src.web_ui import LOGIN_HTML, PANEL_HTML
+from src.web_ui import FAVICON_SVG, LOGIN_HTML, PANEL_HTML
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="LBG Plaud Clinical Pipeline",
-    version="2.0.0",
+    version="2.1.0",
     description="Painel privado e worker autonomo multimodal (Vertex AI global + Cloud Run us-east4).",
 )
 
@@ -139,6 +139,16 @@ def _process_single_session(
             infra.delete_gcs_uri(gcs_audio_uri)
 
 
+@app.get("/favicon.svg", include_in_schema=False)
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Response:
+    return Response(
+        content=FAVICON_SVG,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/health")
 def health_check() -> dict[str, Any]:
     settings, _, _, _, _ = _get_runtime_components()
@@ -202,6 +212,24 @@ def api_list_consultations(request: Request) -> JSONResponse:
     return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/consultations/{recording_id}/txt")
+def api_get_medicina_direta_txt(recording_id: str, request: Request) -> Response:
+    _, infra, _, auth, _ = _get_runtime_components()
+    auth.require_web_session(request)
+    record = infra.get_consultation(recording_id)
+    if not record or not record.get("medicina_direta_full_text"):
+        raise HTTPException(status_code=404, detail="Texto nao encontrado para este registro.")
+
+    return Response(
+        content=record["medicina_direta_full_text"].encode("utf-8"),
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="prontuario_medicina_direta_{recording_id}.txt"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.get("/api/consultations/{recording_id}/pdf")
 def api_get_prosody_pdf(recording_id: str, request: Request) -> Response:
     _, infra, _, auth, _ = _get_runtime_components()
@@ -220,6 +248,29 @@ def api_get_prosody_pdf(recording_id: str, request: Request) -> Response:
         media_type="application/pdf",
         headers={
             "Content-Disposition": f'inline; filename="auditoria_prosodia_{recording_id}.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/consultations/{recording_id}/zip")
+def api_get_legacy_zip(recording_id: str, request: Request) -> Response:
+    _, infra, _, auth, _ = _get_runtime_components()
+    auth.require_web_session(request)
+    record = infra.get_consultation(recording_id)
+    if not record or not record.get("deliverable_gcs_uri"):
+        raise HTTPException(status_code=404, detail="Arquivo ZIP legado nao encontrado ou expirado.")
+
+    try:
+        zip_bytes = infra.download_gcs_bytes(record["deliverable_gcs_uri"])
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{recording_id}_lbg_clinical.zip"',
             "Cache-Control": "no-store",
         },
     )
