@@ -57,6 +57,7 @@ class ClinicalSynthesisResult(BaseModel):
 
 class AnalyzeGcsRequest(BaseModel):
     recording_id: str = Field(..., min_length=1, max_length=128)
+    recording_title: Optional[str] = Field(default=None, max_length=160)
     gcs_audio_uri: Optional[str] = Field(
         default=None,
         description="URI no formato gs://bucket/caminho/audio.mp3",
@@ -70,12 +71,14 @@ class NightlySyncRequest(BaseModel):
     max_recordings: int = Field(default=10, ge=1, le=50)
     force_reprocess: bool = Field(default=False)
     delete_ephemeral_audio_immediately: bool = Field(default=True)
+    send_email_digest: bool = Field(default=True)
 
 
 class PipelineItemOutcome(BaseModel):
     recording_id: str
     status: Literal["processed", "skipped_already_processed", "skipped_disposable", "failed"]
     deliverable_gcs_uri: Optional[str] = Field(default=None)
+    pdf_gcs_uri: Optional[str] = Field(default=None)
     session_type: Optional[str] = Field(default=None)
     safety_red_flags_count: int = Field(default=0)
     thought_signature_preserved: bool = Field(default=False)
@@ -86,4 +89,13 @@ class NightlySyncResponse(BaseModel):
     processed_count: int
     skipped_count: int
     failed_count: int
+    email_digest_sent: bool = Field(default=False)
     outcomes: list[PipelineItemOutcome]
+
+
+class LoginRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class LaunchToggleRequest(BaseModel):
+    launched: bool

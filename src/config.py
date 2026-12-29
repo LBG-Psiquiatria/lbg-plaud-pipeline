@@ -26,10 +26,24 @@ class Settings(BaseSettings):
     clinical_thinking_level: Literal["LOW", "MEDIUM", "HIGH", "XHIGH"] = Field(default="HIGH")
     max_output_tokens: int = Field(default=65536, ge=2048, le=65536)
 
-    gcs_audio_bucket: str = Field(default="", description="Bucket privado com lifecycle de 24h")
+    retention_days: int = Field(default=14, ge=1, le=30, description="Retencao de texto e PDF no painel web")
+    session_ttl_days: int = Field(default=7, ge=1, le=30, description="Validade da sessao web autenticada")
+
+    gcs_audio_bucket: str = Field(default="", description="Bucket privado com lifecycle 24h raw / 14d deliverables")
     plaud_token_secret_id: str = Field(default="plaud-cli-tokens")
     zip_password_secret_id: str = Field(default="lbg-clinical-zip-password")
+    smtp_password_secret_id: str = Field(default="lbg-smtp-app-password")
+
     destination_email: str = Field(default="leandroboson@lbgpsiquiatria.com.br")
+    panel_public_url: str = Field(default="", description="URL HTTPS do Painel Web para link no e-mail matinal")
+    allowed_oidc_emails: str = Field(
+        default="leandroboson@lbgpsiquiatria.com.br,lbg-plaud-worker@lbg-plaud-pipeline.iam.gserviceaccount.com",
+        description="Emails autorizados via token OIDC Google para endpoints /pipeline/*",
+    )
+
+    @property
+    def allowed_oidc_email_set(self) -> set[str]:
+        return {email.strip().lower() for email in self.allowed_oidc_emails.split(",") if email.strip()}
 
 
 def load_settings() -> Settings:
